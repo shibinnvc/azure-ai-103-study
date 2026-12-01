@@ -1,8 +1,8 @@
-# Azure + AI-103 Reference Guide (Weeks 1-2)
+# Azure + AI-103 Reference Guide (Weeks 1-3)
 
-Your own look-up guide. Each part has: **what it is**, **why it matters**, **worked example**, **commands**, **gotchas**, and **self-test**. Day-by-day lab notes are in `week1.md` and `week2.md`; the PDF is a short recap. This file is the long, explained version.
+Your own look-up guide. Each part has: **what it is**, **why it matters**, **worked example**, **commands**, **gotchas**, and **self-test**. Day-by-day lab notes are in `week1.md`, `week2.md` and `week3.md`; the PDF is a short recap. This file is the long, explained version.
 
-Jump to: [Part 0 Account & cost](#part-0--account-structure-and-cost) · [Part 1 Cloud concepts](#part-1--cloud-concepts) · [Part 2 Regions, Policy, groups, ARM, locks](#part-2--regions-policy-resource-groups-arm-locks) · [Part 3 Bicep](#part-3--bicep) · [Part 4 Pricing](#part-4--pricing) · [Part 5 Compute](#part-5--compute) · [Part 6 Networking](#part-6--networking) · [Part 7 Storage](#part-7--storage) · [Part 8 Storage security](#part-8--storage-security-sas-and-lifecycle) · [Part 9 Identity & RBAC](#part-9--identity-and-rbac) · [Part 10 Key Vault](#part-10--key-vault-and-managed-identity) · [Cheat sheets](#cheat-sheets)
+Jump to: [Part 0 Account & cost](#part-0--account-structure-and-cost) · [Part 1 Cloud concepts](#part-1--cloud-concepts) · [Part 2 Regions, Policy, groups, ARM, locks](#part-2--regions-policy-resource-groups-arm-locks) · [Part 3 Bicep](#part-3--bicep) · [Part 4 Pricing](#part-4--pricing) · [Part 5 Compute](#part-5--compute) · [Part 6 Networking](#part-6--networking) · [Part 7 Storage](#part-7--storage) · [Part 8 Storage security](#part-8--storage-security-sas-and-lifecycle) · [Part 9 Identity & RBAC](#part-9--identity-and-rbac) · [Part 10 Key Vault](#part-10--key-vault-and-managed-identity) · [Part 11 Monitoring](#part-11--monitoring) · [Part 12 Databases](#part-12--databases) · [Part 13 Networking II](#part-13--networking-ii) · [Part 14 Security](#part-14--security) · [Part 15 Governance II & tools](#part-15--governance-ii-and-management-tools) · [Part 16 Cost & SLA](#part-16--cost-discounts-and-slas) · [Part 17 DocuMind map](#part-17--documind-how-the-pieces-fit) · [Cheat sheets](#cheat-sheets)
 
 ---
 
@@ -15,7 +15,7 @@ Billing account  (who pays)
            └── Resource  (a VM, a storage account, a vault ...)
 ```
 
-- **Billing account scope** covers the whole account; **subscription scope** covers one subscription. A budget at billing-account scope (ours: `budget-monthly-study`, $2/month) watches everything.
+- **Billing account scope** covers the whole account; **subscription scope** covers one subscription. Our budgets (subscription scope): `budget-monthly-study` **$20/month** with emails at 50%, 80% and forecasted 100%, plus the older yearly `study-budget-sub` ($150/year, email at $75). The tenant also showed a **root management group** above the subscription (`Tenant Root Group / Study Subscription`).
 - **A budget only sends emails. It does not stop spending.** Pay-as-you-go with spending limit off means anything above the free amounts is charged to your card.
 - **Rule for every lab:** deploy, check, **delete the resource group**, then verify `0 groups, 0 resources`. Key Vault needs an extra **purge** (see Part 10).
 - Keep the CLI on the right subscription: `az account show --query name -o tsv` should say **Study Subscription**.
@@ -387,6 +387,214 @@ App -> "give me secret X" + token -> Key Vault -> checks RBAC (Secrets User?) ->
 
 ---
 
+## Part 11 - Monitoring
+
+**Azure Monitor** is the umbrella that collects **metrics** and **logs** from everything.
+
+| | Metrics | Logs |
+|---|---|---|
+| What | Numbers over time (CPU %, response time) | Detailed events/records |
+| Answers | **That** something happened and **when** | **Why** it happened |
+| Speed / cost | Fast, cheap, kept ~93 days | Stored in a **Log Analytics workspace**, pay per GB ingested |
+
+- **Application Insights** = monitoring inside your app code (requests, failures, dependencies). Workspace-based, so its data lives in the Log Analytics workspace.
+- **KQL** (Kusto Query Language): start with a table, then filters joined with `|`.
+- **Alerts** notify on a rule (metric threshold or log query).
+- **Activity log** = subscription events (who did what to which resource). Send it to a workspace with a **diagnostic setting** -> table `AzureActivity`. No back-fill: only events after the setting exists.
+
+### Worked example
+Your API got slow at 2 pm: open the **metric** chart to see the jump at 2:00 (when), then query the **logs** for that window (why: a database call took 8 s).
+
+```kusto
+AzureActivity
+| where ActivityStatusValue == "Success"
+| summarize count() by OperationNameValue
+| order by count_ desc
+```
+
+**Gotchas:** one action logs Start, Accept and Success rows (filter on Success or count distinct `CorrelationId`). The diagnostic setting is **subscription-level**: deleting the resource group does not remove it (`az monitor diagnostic-settings subscription delete --name <n> --yes`). Deleted workspaces are soft-deleted 14 days; use `--force true` to avoid a reserved name. Cost: first 5 GB/month free; we set a 1 GB/day cap in the lab.
+
+**Self-test:** Metrics or logs to find the cause of an error? *(Logs. Metrics show when.)*
+
+---
+
+## Part 12 - Databases
+
+| Service | Type | Use when | Billing to watch |
+|---|---|---|---|
+| **Azure SQL Database** | Relational (SQL Server) | Tables + joins + transactions (billing, reports) | **Serverless** can auto-pause; storage still billed |
+| **PostgreSQL / MySQL flexible server** | Relational (open source) | Open-source apps, **pgvector** for vectors | Hourly while the server runs |
+| **Cosmos DB** | NoSQL (JSON items) | Global, very fast reads, flexible schema; chat history, agent memory | **Provisioned RU/s billed every hour, used or not** |
+
+### RU (Request Unit)
+Cosmos DB's cost of a request: about **1 RU = read one 1 KB item**, a write ~5 RU, queries more. **RU/s** is the "fuel tank" you reserve per second; going over returns **HTTP 429** (retry). Cost = RU/s / 100 x hours x price. Minimum manual throughput 400 RU/s.
+
+### Calculator results (Central India, per month)
+| Option | Monthly |
+|---|---|
+| SQL serverless, 10 GB, 1 h use | ~$3.26 (storage $2.84 is the floor) |
+| PostgreSQL flexible B1ms, 32 GB | ~$20 |
+| Cosmos DB 400 RU/s, 10 GB | $29.42 |
+| Cosmos DB 10,000 RU/s | **$664** (even with zero traffic) |
+
+Ways to avoid a Cosmos surprise: start at the minimum, **autoscale**, **serverless**, the **free tier** (1000 RU/s + 25 GB), budget alerts.
+
+**Self-test:** Cosmos at 10,000 RU/s with almost no traffic: is the bill small? *(No. Provisioned RU/s bills every hour.)*
+
+---
+
+## Part 13 - Networking II
+
+### VNet peering
+Links two VNets so resources talk over **private IPs** on Microsoft's backbone (cheap; pay for data crossing). Works across regions and subscriptions.
+- **One link per direction**; both must exist for state **Connected**.
+- **Not transitive**: A-B and B-C does not give A-C.
+- **Address spaces must not overlap**: error `VnetAddressSpacesOverlap` (we reproduced it).
+- **Hub-and-spoke**: shared hub (VPN gateway, firewall) peered with app spokes. Keep prod and test **unpeered** so test cannot reach real data.
+
+### CIDR in one minute
+`10.0.0.0/16` = first 16 bits fixed -> 10.0.0.0 to 10.0.255.255 (65,536 addresses). Bigger number after the slash = smaller range (`/24` = 256). Azure reserves 5 addresses per subnet. Plan non-overlapping ranges (prod 10.0, test 10.1) **before** building.
+
+### Connecting and spreading traffic
+| | VPN Gateway | ExpressRoute |
+|---|---|---|
+| Path | Encrypted tunnel over the public internet | Private dedicated line (not internet) |
+| Use | Small/medium offices, backup | Large companies, steady high bandwidth |
+
+| | Load Balancer | Application Gateway |
+|---|---|---|
+| Layer | 4 (TCP/UDP, IP + port) | 7 (HTTP: URLs, headers) |
+| Extras | Any protocol, very fast | URL routing, SSL termination, **WAF** |
+
+Also: **Front Door** (global web entry), **Traffic Manager** (DNS routing), **Azure DNS** (public domains), **Private DNS zones** (names inside VNets).
+
+**SQL injection:** an attacker types SQL into a form (`' OR '1'='1`) and string-built queries run it. Real fix: **parameterized queries**; WAF is a second layer; least-privilege database account.
+
+**Lab 9** (`infra/lab9-peering.bicep`): two VNets peered both ways -> Connected/FullyInSync; overlap test failed as expected; deleted. `NetworkWatcherRG` reappears when VNets are created (free; delete it).
+
+**Self-test:** Two VNets both 10.0.0.0/16: can they peer? *(No. Re-address one first.)*
+
+---
+
+## Part 14 - Security
+
+- **Zero Trust:** **verify explicitly**, **least privilege**, **assume breach**. Trusting anyone "inside the office network" breaks it.
+- **Defence in depth:** physical -> identity -> perimeter -> network -> compute -> application -> data.
+- **MFA** stops stolen-password logins. **Conditional Access** = "if X then require Y" (needs Entra ID P1). **Security defaults** = free MFA for everyone.
+- **Defender for Cloud:** free **CSPM** (secure score, recommendations) + paid **Defender plans** (threat protection). **Sentinel** = SIEM on a Log Analytics workspace. Also DDoS Protection, Azure Firewall.
+
+### My account (checked)
+| Check | Result |
+|---|---|
+| Azure login identity issuer | `MicrosoftAccount` (Microsoft personal account using a Gmail address) |
+| Microsoft account two-step verification | **On** (email code + passkey) |
+| Gmail inbox (receives codes) | Google 2-Step Verification **On** |
+| Tenant security defaults | **Enabled** |
+| Elevate access ("Access management for Azure resources") | No (leave off) |
+
+**Gotcha:** `mysignins.microsoft.com` fails for this account type ("does not exist in tenant 'Microsoft Services'"); use `account.microsoft.com/security`.
+
+**Self-test:** A password is stolen. Which single feature stops the login? *(MFA.)*
+
+---
+
+## Part 15 - Governance II and management tools
+
+```
+Management groups (inherit downward; root group per tenant)
+ └── Subscriptions (billing, quota, prod/dev boundary)
+      └── Resource groups
+           └── Resources
+```
+
+- Assign a Policy/RBAC role **once at a management group** and every subscription below inherits it.
+- **Landing zone** = pre-built starting setup (groups, subscriptions, hub-and-spoke, policies, identity, logging) from the **Cloud Adoption Framework**.
+- **Purview** = data governance (catalogue, sensitive-data labels, lineage).
+
+### RBAC vs Policy vs Lock
+| | Answers | Example |
+|---|---|---|
+| **RBAC** | **Who** can act? | Intern = Reader |
+| **Policy** | **What** may exist? | Only India regions; required tags. Effects: Deny, Audit, Append/Modify, DeployIfNotExists. Audit first, deny later. |
+| **Lock** | Can **this** resource be deleted/changed? | CanNotDelete on the prod database; beats even Owner until removed |
+
+### Tools
+| Tool | Use |
+|---|---|
+| Portal / CLI / PowerShell | Click / script (any OS) / script (Windows admins) |
+| **Cloud Shell** | Browser terminal, already signed in; "No storage account required" keeps it free |
+| **Azure Arc** | Manage **non-Azure** servers (on-prem, other clouds) from Azure |
+| **Advisor** | Recommendations: Cost, Security, Reliability, Operational excellence, Performance (periodic scans, not live) |
+| **Service Health** | **Microsoft's** outages/maintenance for your services and regions |
+| Monitor | **Your** app's behaviour |
+
+**Terms:** on-prem = servers in your own building; **hybrid** = on-prem + cloud connected; **CapEx** = buy upfront (buying a car); **OpEx** = pay as you go (Uber). Privacy: Privacy Statement, Product Terms, DPA, **Service Trust Portal** (audit reports).
+
+**Findings:** Cloud Shell opened in a second, unknown subscription ("Azure subscription 1", empty, no spending limit) -> **cancelled**. Advisor flagged Key Vault API versions before 2026-02-01 -> `modules/keyvault.bicep` updated to `2026-05-15`.
+
+**Self-test:** Hospital wants to manage 40 on-prem servers from the portal? *(Azure Arc.)* Azure has an outage in your region: which tool? *(Service Health.)*
+
+---
+
+## Part 16 - Cost, discounts and SLAs
+
+**Cost factors:** resource type/size, time running, usage, region, **egress** (data out is charged), tier/redundancy.
+
+| Discount | You promise | Like | Saving |
+|---|---|---|---|
+| **Reservation** | This exact resource, 1/3 years | Yearly pass for one gym | up to ~72% |
+| **Savings plan** | $X/hour on compute, any size/region | Prepaid card for any gym | up to ~65% |
+| **Spot VM** | Azure may take it back | Standby airline seat | up to ~90% |
+| **Hybrid Benefit** | You already own Windows/SQL licences | Bring your own bottle | licence cost |
+
+Nothing will change -> reservation; steady spend but sizes may change -> savings plan; restartable job -> Spot.
+
+**Tools:** Pricing Calculator (before), **TCO Calculator** (on-prem vs Azure), **Cost Management** (cost analysis, budgets). Budgets only email; a budget can call an **action group** -> automation to stop resources.
+
+### SLA and composite SLA
+| SLA | Downtime per month |
+|---|---|
+| 99.9% | ~43 min |
+| 99.95% | ~22 min |
+| 99.99% | ~4 min |
+
+Services that must **all** work: **multiply**. App Service 99.95% x SQL 99.99% = **99.94%**; add Storage 99.9% -> **99.84%**. The total is always lower; the weakest link hurts most. Redundancy (2+ VMs across zones) raises an SLA; free tiers/previews usually have none.
+
+**Cost analysis gotcha:** "Last 3 months" means complete months only, so current-month spend is hidden. Our total so far: **$0.24** (lab 6 container).
+
+**Self-test:** 10 VMs, same size, 24/7 for 3 more years? *(Reservation.)*
+
+---
+
+## Part 17 - DocuMind: how the pieces fit
+
+```
+User uploads contract.pdf --(user delegation SAS)--> Blob Storage
+   Blob trigger --> Azure Functions: split into chunks -> embedding model -> vectors
+                    -> save text + vector per chunk in the AI Search index
+User asks a question --> Function: question -> vector -> AI Search finds top chunks
+                    -> Azure OpenAI writes the answer citing the source
+Key Vault + managed identity: secrets with no passwords in code
+```
+
+| Service | Role | Like | Billed | Dev estimate |
+|---|---|---|---|---|
+| Blob Storage | Keeps original files | Filing cabinet | GB + operations | $1.25 |
+| Functions | Runs steps on triggers | Worker on call | Per run (free grant) | $0.00 |
+| Key Vault | Secrets | Safe | Per operation | $0.03 |
+| **Foundry IQ (= Azure AI Search)** | Finds relevant chunks (keyword + vector = hybrid) | Librarian | **Per hour, always on** | Free $0 / **Basic $73.73** |
+| Azure OpenAI (GPT-4o mini) | Writes the answer from the chunks | Expert writer | Per token (output costs more) | $0.27 (GPT-4o: $8.00) |
+
+**Total ~$75.28/month with Search Basic** (98% is Search). Plan for labs: Search **Free** tier, or create Basic and delete the same day (~$2.40/day).
+
+- **RAG** = Retrieve (Search) then Generate (model); stops the model inventing answers and lets it cite sources.
+- **Vector** = meaning as numbers from an **embedding model**; similar meaning -> similar numbers. Stored next to each chunk's text in the **AI Search index**. Alternatives: Cosmos DB vector search, PostgreSQL pgvector.
+- **Names:** Azure Cognitive Search -> Azure AI Search -> **Foundry IQ** (no pricing or API change; SDK `azure-search-documents`). Calculator model types: Language, Embedding, Image, Speech, Fine-tuning, CUA, tools. Deployment type: Global (cheapest, any region), Data Zone, Regional (data residency).
+
+**Self-test:** Where do vectors live in DocuMind, and where do original files live? *(Vectors + chunk text in the AI Search index; originals in Blob Storage.)*
+
+---
+
 ## Cheat sheets
 
 ### Which service?
@@ -403,6 +611,15 @@ App -> "give me secret X" + token -> Key Vault -> checks RBAC (Secrets User?) ->
 | Block traffic between subnets | NSG deny rule |
 | Prevent a type of resource | Azure Policy |
 | Prevent deletion | Delete lock |
+| Find WHEN something broke / WHY | Metrics / Logs (KQL) |
+| Relational data with joins | Azure SQL Database or PostgreSQL |
+| Global JSON, very fast reads | Cosmos DB (watch RU/s) |
+| Connect two VNets privately | VNet peering (no overlap) |
+| Route web traffic by URL + WAF | Application Gateway |
+| Manage on-prem servers from Azure | Azure Arc |
+| Is Azure itself down? | Service Health |
+| Same VMs 24/7 for years | Reservation |
+| Search your own documents for RAG | Foundry IQ / Azure AI Search |
 
 ### Roles to remember
 Owner · Contributor · Reader · Storage Blob Data Reader / Contributor · Storage Blob Delegator · Key Vault Secrets Officer / User.
@@ -416,7 +633,10 @@ Owner · Contributor · Reader · Storage Blob Data Reader / Contributor · Stor
 | `PublicAccessNotPermitted` (409) | anonymous access is off; you need a token or identity |
 | `AuthenticationFailed` / signature did not match | SAS signed by a key that was revoked or rotated |
 | `InvalidXmlNodeValue` on Expiry | SAS expiry already in the past |
-| "has locks applied" | a lock blocks the delete/change |
+| "has locks applied" / `ScopeLocked` | a lock blocks the delete/change |
+| `VnetAddressSpacesOverlap` | peering two VNets with overlapping ranges |
+| HTTP 429 from Cosmos DB | over the provisioned RU/s; retry or raise RU/s |
+| "does not exist in tenant 'Microsoft Services'" | wrong sign-in page for this account type; use account.microsoft.com/security |
 
 ### Commands used so far
 ```bash
@@ -431,4 +651,11 @@ az storage blob generate-sas ... --as-user --auth-mode login --permissions r --e
 az storage account revoke-delegation-keys --name <acc> -g <rg>
 az keyvault secret set --vault-name <v> --name <n> --value <x>
 az keyvault list-deleted; az keyvault purge --name <v> --location centralindia
+az network vnet peering list -g <rg> --vnet-name <vnet> -o table   # peering state
+az monitor diagnostic-settings subscription delete --name <n> --yes
+az monitor log-analytics workspace delete -g <rg> -n <ws> --force true --yes
+az advisor recommendation list -o table
+az security pricing list -o table                       # Defender plans (Free?)
+az consumption budget list -o table                     # budgets
+az account set --subscription "Study Subscription"      # e.g. in Cloud Shell
 ```

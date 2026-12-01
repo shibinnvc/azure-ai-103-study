@@ -2,8 +2,8 @@
 
 ## Done
 - [x] Azure account created (pay-as-you-go, no credit)
-- [ ] MFA on
-- [x] Budget alert set ($2 monthly at billing-account scope; raise to ~$17-20 before Week 4)
+- [x] MFA on (confirmed Week 3 Day 4: Microsoft account two-step + tenant security defaults)
+- [x] Budget alert set (originally $2 monthly; Week 3 Day 6: `budget-monthly-study` $20/month + yearly `study-budget-sub` $150)
 - [ ] Model access/quota requested
 - [x] Toolchain: az, bicep, git, python
 
